@@ -38,6 +38,13 @@ def _nan_like(x: Array | np.ndarray) -> Array | np.ndarray:
         return x
 
 
+def _like(out: PyTree, x: PyTree) -> PyTree:
+    # Bind `select_n` against `x` so custom `quax.Value` wrappers are preserved across
+    # `lax.cond` branches. Using `lax.select` instead of `jnp.where` avoids short-
+    # circuiting on empty shapes.
+    return jtu.tree_map(lambda o, xi: lax.select(True, o, xi), out, x)
+
+
 _tpu_msg = """
 
 Computation halted with the above error message. No Python exception is being raised as
@@ -145,9 +152,10 @@ def _error(x, pred, index, *, msgs, on_error, stack):
             # If we make it this far then we're on the TPU, which squelches runtime
             # errors and returns dummy values instead.
             # Fortunately, we're able to outsmart it!
-            return jax.pure_callback(
+            out = jax.pure_callback(
                 tpu_msg, struct, out, pred, index, vmap_method="broadcast_all"
             )
+            return _like(out, x)
 
         struct = jax.eval_shape(lambda: x)
         return lax.cond(unvmap_any(pred), handle_error, lambda: x)
@@ -170,14 +178,18 @@ def _error(x, pred, index, *, msgs, on_error, stack):
                 token=_index, num_frames=EQX_ON_ERROR_BREAKPOINT_FRAMES
             )
             _index = unvmap_max(cast(Any, _index))
-            return jax.pure_callback(to_nan, struct, _index)
+            out = jax.pure_callback(to_nan, struct, _index)
+            return _like(out, x)
 
         struct = jax.eval_shape(lambda: x)
         return lax.cond(unvmap_any(pred), handle_error, lambda: x)
 
     elif on_error == "nan":
         return lax.cond(
-            unvmap_any(pred), ft.partial(jtu.tree_map, _nan_like), lambda y: y, x
+            unvmap_any(pred),
+            lambda y: _like(jtu.tree_map(_nan_like, y), y),
+            lambda y: y,
+            x,
         )
     elif on_error == "off":
         return x
