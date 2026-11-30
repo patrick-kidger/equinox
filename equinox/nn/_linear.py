@@ -75,14 +75,18 @@ class Linear(Module):
 
         !!! info
 
-            If you want to use higher order tensors as inputs (for example featuring "
-            "batch dimensions) then use `jax.vmap`. For example, for an input `x` of "
-            "shape `(batch, in_features)`, using
+            Use `jax.vmap` to apply the same linear layer to each example in a batch:
+
             ```python
-            linear = equinox.nn.Linear(...)
-            jax.vmap(linear)(x)
+            import equinox as eqx
+            import jax
+            import jax.numpy as jnp
+
+            linear = eqx.nn.Linear(3, 2, key=jax.random.PRNGKey(0))
+            x = jnp.ones((5, 3))
+            y = jax.vmap(linear)(x)
+            assert y.shape == (5, 2)
             ```
-            will produce the appropriate output of shape `(batch, out_features)`.
 
         **Returns:**
 
