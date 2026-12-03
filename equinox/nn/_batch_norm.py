@@ -158,7 +158,7 @@ class BatchNorm(StatefulLayer):
             self.batch_counter = StateIndex(jnp.array(0))
             init_hidden = (
                 jnp.zeros((input_size,), dtype=dtype),
-                jnp.ones((input_size,), dtype=dtype),
+                jnp.zeros((input_size,), dtype=dtype),
             )
             self.batch_state_index = StateIndex(init_hidden)
             self.ema_first_time_index = None
@@ -248,7 +248,7 @@ class BatchNorm(StatefulLayer):
                 # For simplicity we do the minimal version here (no warmup).
                 scale = jnp.where(counter == 0, 1, 1 - self.momentum**counter)
                 mean = hidden_mean / scale
-                var = hidden_var / scale
+                var = jnp.where(counter == 0, 1, hidden_var / scale)
             else:
                 mean, var = jax.vmap(_stats)(x)
                 new_counter = counter + 1

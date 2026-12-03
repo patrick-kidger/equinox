@@ -1235,6 +1235,22 @@ def test_batch_norm_zero_training_steps(getkey):
     assert jnp.allclose(x, out)
 
 
+def test_batch_norm_debiased_running_stats(getkey):
+    bn, state = eqx.nn.make_with_state(eqx.nn.BatchNorm)(
+        input_size=3, axis_name="foo", mode="batch"
+    )
+    x = jrandom.normal(getkey(), (5, 3))
+    train_out, state = jax.vmap(
+        bn, in_axes=(0, None), out_axes=(0, None), axis_name="foo"
+    )(x, state)
+    # After one step the debiased running statistics equal the batch statistics.
+    bn = eqx.nn.inference_mode(bn)
+    out, _ = jax.vmap(bn, in_axes=(0, None), out_axes=(0, None), axis_name="foo")(
+        x, state
+    )
+    assert jnp.allclose(train_out, out, atol=1e-5)
+
+
 def test_spectral_norm(getkey):
     def λ1():
         u, v = state.get(spectral.uv_index)
