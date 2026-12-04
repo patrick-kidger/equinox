@@ -105,13 +105,13 @@ def default_serialise_filter_spec(f: SupportsWrite[bytes], x: Any) -> None:
             # Key arrays cannot be converted to NumPy, so save the raw key data. It is
             # wrapped back into a key on load, using the key type from `like`.
             x = jax.random.key_data(x)
-        jnp.save(f, x)
+        jnp.save(f, _unreadable_dtype_as_bits(x))
     elif isinstance(x, np.ndarray):
         # Important to use `np` here so that we don't cast NumPy arrays to JAX arrays.
-        np.save(f, x)
+        np.save(f, _unreadable_dtype_as_bits(x))
     elif is_array_like(x):
         # Important to use `jnp` here to handle `bfloat16`.
-        jnp.save(f, x)
+        jnp.save(f, _unreadable_dtype_as_bits(x))
     else:
         pass
 
@@ -154,17 +154,21 @@ def default_deserialise_filter_spec(f: SupportsReadSeek[bytes], x: Any) -> Any:
             # `key_impl` needs a key array, and `x` may be a `ShapeDtypeStruct`.
             impl = jax.random.key_impl(jnp.zeros((), x.dtype))
             out = jax.random.wrap_key_data(out, impl=impl)
+        else:
+            out = _restore_dtype(out, x.dtype)
+            if not isinstance(out, jax.Array):
+                out = jnp.asarray(out)
         return out
     elif isinstance(x, np.ndarray):
         # Important to use `np` here to avoid promoting NumPy arrays to JAX.
-        return np.load(f)
+        return _restore_dtype(np.load(f), x.dtype)
     elif is_array_like(x):
         # np.generic gets deserialised directly as an array, so convert back to a scalar
         # type here.
         # See also https://github.com/google/jax/issues/17858
         out = np.load(f)
-        if isinstance(x, jax.dtypes.bfloat16):
-            out = out.view(jax.dtypes.bfloat16)
+        if isinstance(x, np.generic):
+            out = _restore_dtype(out, x.dtype)
         return type(x)(out.item())  # pyright: ignore[reportCallIssue]
     else:
         return x
@@ -172,6 +176,46 @@ def default_deserialise_filter_spec(f: SupportsReadSeek[bytes], x: Any) -> Any:
 
 def _is_prng_key(x: jax.Array | jax.ShapeDtypeStruct) -> bool:
     return jnp.issubdtype(x.dtype, jax.dtypes.prng_key)
+
+
+# `.npy` files describe their dtype with `dtype.str`. That cannot name the `ml_dtypes`
+# types: `bfloat16`, `float8_e4m3fn`, `int4` etc. are written as raw bytes (`'<V2'`,
+# `'<V1'`) and read back as a void dtype, whilst `float8_e5m2` is written as `'<f1'`,
+# which NumPy cannot read at all.
+def _is_custom_dtype(dtype) -> bool:
+    dtype = np.dtype(dtype)
+    try:
+        return np.dtype(dtype.str) != dtype
+    except TypeError:
+        return True
+
+
+def _is_unreadable_dtype(dtype) -> bool:
+    try:
+        np.dtype(np.dtype(dtype).str)
+    except TypeError:
+        return True
+    return False
+
+
+def _unreadable_dtype_as_bits(x):
+    # Python scalars have no `dtype`.
+    if hasattr(x, "dtype") and _is_unreadable_dtype(x.dtype):
+        # Store the bits as an unsigned integer; `_restore_dtype` reinterprets them.
+        return np.asarray(x).view(np.dtype(f"u{np.dtype(x.dtype).itemsize}"))
+    return x
+
+
+def _restore_dtype(out, dtype):
+    dtype = np.dtype(dtype)
+    if (
+        out.dtype != dtype
+        and out.dtype.kind in "Vu"
+        and out.dtype.itemsize == dtype.itemsize
+        and _is_custom_dtype(dtype)
+    ):
+        out = out.view(dtype)
+    return out
 
 
 def _with_suffix(path):
