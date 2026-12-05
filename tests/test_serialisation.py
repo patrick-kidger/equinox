@@ -330,3 +330,33 @@ def test_prng_key_in_module(tmp_path):
     assert jnp.array_equal(
         jax.random.key_data(model2.key), jax.random.key_data(model.key)
     )
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        jnp.bfloat16,
+        jnp.float8_e4m3fn,
+        jnp.float8_e5m2,
+        jnp.int4,
+        jnp.uint4,
+    ],
+)
+def test_low_precision_dtype_serialisation(dtype, tmp_path):
+    data = jnp.array([0, 1, 2, 3]).astype(dtype)
+    tree = (data, np.asarray(data), np.asarray(data)[1])
+    eqx.tree_serialise_leaves(tmp_path, tree)
+
+    like = (jnp.zeros(4, dtype), np.zeros(4, dtype), np.zeros((), dtype)[()])
+    for like_tree in (like, jax.eval_shape(lambda: like[0])):
+        if like_tree is like:
+            out = eqx.tree_deserialise_leaves(tmp_path, like_tree)
+            expected = tree
+        else:
+            # `jax.eval_shape` only makes sense for the JAX array.
+            out = (eqx.tree_deserialise_leaves(tmp_path, (like_tree, None, None))[0],)
+            expected = tree[:1]
+        for o, e in zip(out, expected):
+            assert o.dtype == e.dtype
+            assert type(o) is type(e)
+            assert np.asarray(o).tobytes() == np.asarray(e).tobytes()
