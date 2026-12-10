@@ -15,6 +15,37 @@ from jaxtyping import Array
 from .helpers import tree_allclose
 
 
+@pytest.mark.xfail(
+    jax.__version_info__ < (0, 12),
+    reason="Older JAX versions repeat the cotangent of a shared custom VJP output.",
+)
+def test_checkpointed_vmap_shared_output_gradient():
+    def solve(x, scale):
+        def body(carry):
+            step, value, total = carry
+            return step + 1, value * scale, total + scale
+
+        _, value, total = eqxi.while_loop(
+            lambda carry: carry[0] < 2,
+            body,
+            (0, x, 0.0),
+            kind="checkpointed",
+            checkpoints=2,
+        )
+        return value, total
+
+    xs = jnp.arange(1.0, 5.0)
+
+    def loss(scale):
+        values, total = jax.vmap(solve, in_axes=(0, None), out_axes=(0, None))(
+            xs, scale
+        )
+        return values.sum() + total
+
+    scale = 3.0
+    assert jax.grad(loss)(scale) == 2 * scale * xs.sum() + 2
+
+
 def _get_problem(key, *, num_steps: int | None):
     valkey1, valkey2, modelkey = jr.split(key, 3)
 

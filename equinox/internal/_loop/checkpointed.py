@@ -260,7 +260,8 @@ def _stop_gradient(x):
         return x
 
 
-@filter_custom_vjp
+# A shared output contributes its cotangent once across all vmapped loop instances.
+@ft.partial(filter_custom_vjp, _generic_batching=True)
 def _checkpointed_while_loop(vjp_arg, cond_fun, checkpoints, buffers, max_steps):
     """Uncheckpointed forward used when not differentiating."""
     del checkpoints, buffers, max_steps

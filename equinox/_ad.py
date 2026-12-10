@@ -946,8 +946,9 @@ class filter_custom_vjp:
         [`equinox.filter_grad`][] for a similar trick.)
     """
 
-    def __init__(self, fn):
+    def __init__(self, fn, *, _generic_batching=False):
         self.fn = fn
+        self._generic_batching = _generic_batching
         self.fn_fwd: Callable | None = None
         self.fn_bwd: Callable | None = None
         self.fn_wrapped = None
@@ -1088,7 +1089,12 @@ class filter_custom_vjp:
             return out, None, None
 
         fn_wrapped = jax.custom_vjp(fn_wrapped, nondiff_argnums=(0, 1))
-        fn_wrapped.defvjp(fn_fwd_wrapped, fn_bwd_wrapped, symbolic_zeros=True)
+        options = {}
+        if self._generic_batching and jax.__version_info__ >= (0, 12):
+            options["generic_batching"] = True
+        fn_wrapped.defvjp(
+            fn_fwd_wrapped, fn_bwd_wrapped, symbolic_zeros=True, **options
+        )
         self.fn_wrapped = fn_wrapped
 
     def __call__(self, vjp_arg, /, *args, **kwargs):
