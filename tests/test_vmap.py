@@ -169,3 +169,131 @@ def test_out_axes_with_at_least_three_dimensions(out_axes):
     z = eqx.filter_vmap(foo, out_axes=out_axes)(x)
     assert y.shape == z.shape
     assert (y == z).all()
+
+
+# https://github.com/patrick-kidger/equinox/issues/405
+def test_kwargs_dropout(getkey):
+    dropout = eqx.nn.Dropout(0.5)
+    x = jnp.ones((3, 5))
+    keys = jr.split(getkey(), 3)
+
+    out = eqx.filter_vmap(dropout)(x, key=keys)
+    expected = jax.vmap(lambda xi, ki: dropout(xi, key=ki))(x, keys)
+    assert tree_allclose(out, expected)
+
+    out_infer = eqx.filter_vmap(dropout)(x, key=None, inference=True)
+    assert tree_allclose(out_infer, x)
+
+    out_broadcast_key = eqx.filter_vmap(dropout, in_axes=dict(key=None))(
+        x, key=getkey()
+    )
+    assert tree_allclose(out_broadcast_key[0], out_broadcast_key[1])
+    assert tree_allclose(out_broadcast_key[0], out_broadcast_key[2])
+
+    x_single = jnp.ones((5,))
+    out_broadcast_x = eqx.filter_vmap(dropout, in_axes=dict(x=None, key=0))(
+        x_single, key=keys
+    )
+    expected_broadcast_x = jax.vmap(lambda ki: dropout(x_single, key=ki))(keys)
+    assert tree_allclose(out_broadcast_x, expected_broadcast_x)
+
+    # Compose with filter_jit and filter_grad
+    jitted_out = eqx.filter_jit(eqx.filter_vmap(dropout))(x, key=keys)
+    assert tree_allclose(jitted_out, expected)
+
+    def loss(x_in):
+        return jnp.sum(eqx.filter_vmap(dropout)(x_in, key=keys))
+
+    grads = eqx.filter_grad(loss)(x)
+    assert tree_allclose(grads, expected)
+
+
+# https://github.com/patrick-kidger/equinox/issues/405
+def test_kwargs_in_axes(getkey):
+    def f(x, *, y, scale=1):
+        return (x + y) * scale
+
+    x = jr.normal(getkey(), (3, 4))
+    y = jr.normal(getkey(), (4, 3))
+
+    out = eqx.filter_vmap(f, in_axes=dict(y=1))(x, y=y, scale=2)
+    assert tree_allclose(out, (x + y.T) * 2)
+
+    # All arguments passed by keyword
+    out_all_kw = eqx.filter_vmap(f, in_axes=dict(x=0, y=1))(y=y, x=x)
+    assert tree_allclose(out_all_kw, x + y.T)
+
+    # Positional-or-keyword parameter passed as keyword
+    def g(a, b):
+        return a + b
+
+    out_pos_as_kw = eqx.filter_vmap(g, in_axes=dict(b=1))(x, b=y)
+    assert tree_allclose(out_pos_as_kw, x + y.T)
+
+    # Scalar in_axes (int and None) with kwargs
+    y0 = jr.normal(getkey(), (3, 4))
+    assert tree_allclose(eqx.filter_vmap(g, in_axes=0)(x, b=y0), x + y0)
+    assert tree_allclose(
+        eqx.filter_vmap(g, in_axes=None, out_axes=None, axis_size=3)(x, b=y0),
+        x + y0,
+    )
+
+    # PyTree value inside keyword argument
+    def h(x, *, pair):
+        return x + pair[0] + pair[1]
+
+    p0 = jr.normal(getkey(), (3, 4))
+    p1 = jr.normal(getkey(), (4,))
+    out_pytree = eqx.filter_vmap(h, in_axes=dict(pair=(0, None)))(x, pair=(p0, p1))
+    assert tree_allclose(out_pytree, x + p0 + p1[None, :])
+
+
+# https://github.com/patrick-kidger/equinox/issues/405
+def test_kwargs_varargs_and_methods(getkey):
+    def f(a, *rest, key):
+        return a + rest[0] + rest[1] + key
+
+    a = jr.normal(getkey(), (3, 4))
+    r0 = jr.normal(getkey(), (3, 4))
+    r1 = jr.normal(getkey(), (4,))
+    k = jr.normal(getkey(), (4, 3))
+
+    out = eqx.filter_vmap(f, in_axes=dict(rest=(0, None), key=1))(a, r0, r1, key=k)
+    assert tree_allclose(out, a + r0 + r1[None, :] + k.T)
+
+    class M(eqx.Module):
+        offset: int
+
+        def method(self, x, *, y):
+            return x + y + self.offset
+
+        @eqx.filter_vmap(in_axes=dict(y=1))
+        def vmapped_method(self, x, *, y):
+            return x + y + self.offset
+
+    m = M(2)
+    assert tree_allclose(
+        eqx.filter_vmap(m.method, in_axes=dict(y=1))(a, y=k), a + k.T + 2
+    )
+    assert tree_allclose(m.vmapped_method(a, y=k), a + k.T + 2)
+
+
+# https://github.com/patrick-kidger/equinox/issues/405
+def test_kwargs_errors(getkey):
+    def f(x, *, y=1):
+        return x + y
+
+    x = jr.normal(getkey(), (3, 4))
+    y = jr.normal(getkey(), (3, 4))
+
+    # Named in_axes key not passed as argument
+    with pytest.raises(ValueError, match="did not correspond to any argument"):
+        eqx.filter_vmap(f, in_axes=dict(y=0))(x)
+
+    # Positional tuple in_axes cannot be combined with keyword arguments
+    with pytest.raises(ValueError, match="keyword arguments"):
+        eqx.filter_vmap(f, in_axes=(0,))(x, y=y)
+
+    # All inputs unmapped with non-None out_axes and no axis_size
+    with pytest.raises(ValueError, match="Cannot resolve batch dimension"):
+        eqx.filter_vmap(f, in_axes=dict(x=None, y=None))(x, y=y)

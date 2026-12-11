@@ -80,37 +80,62 @@ def _moveaxis(array, axis):
     return jnp.moveaxis(array, 0, axis)
 
 
-def _named_in_axes(fun, in_axes, args):
-    if isinstance(in_axes, dict):
-        in_axes = dict(in_axes)
-        new_in_axes = []
-        default = if_array(0)
+def _named_in_axes(fun, in_axes, args, kwargs):
+    in_axes = dict(in_axes)
+    new_args_in_axes = []
+    default = if_array(0)
+    if len(args) > 0:
         params = inspect.signature(fun).parameters
-        # We may have that len(args) < len(params) due to default arguments.
-        # Truncate to considering just the arguments that have been passed.
+        positional_param_names = []
+        var_positional_name = None
+        for param_name, param in params.items():
+            if param.kind in (
+                inspect.Parameter.POSITIONAL_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            ):
+                positional_param_names.append(param_name)
+            elif param.kind is inspect.Parameter.VAR_POSITIONAL:
+                var_positional_name = param_name
+                break
+            else:
+                break
+        # We may have that len(args) < len(positional_param_names) due to default
+        # arguments or arguments passed by keyword.
+        # Truncate to considering just the positional arguments that have been passed.
         #
-        # (If len(args) > len(params) then we'll get the usual error later when
-        # attempting to call with the wrong number of arguments.)
-        for _, param_name in zip(args, params):
-            new_in_axes.append(in_axes.pop(param_name, default))
-        if len(in_axes) != 0:
-            raise ValueError(
-                "The following `in_axes` did not correspond to any argument: "
-                f"{tuple(in_axes.keys())}"
-            )
-        # Note that this requires all named arguments to be passed; they cannot take
-        # default values. That is, we deliberately don't allow something like
-        # ```python
-        # @eqx.filter_vmap(in_axes=dict(foo=0))
-        # def fn(foo=default_value):
-        #     ...
-        #
-        # fn()
-        # ```
-        # This is because it is ambiguous whether the default value is vectorised or
-        # not.
-        in_axes = tuple(new_in_axes)
-    return in_axes
+        # (If len(args) > len(positional_param_names) without `*args`, then we'll get
+        # the usual error later when attempting to call with the wrong number of
+        # arguments.)
+        for _, param_name in zip(args, positional_param_names):
+            new_args_in_axes.append(in_axes.pop(param_name, default))
+        n_extra = len(args) - len(positional_param_names)
+        if n_extra > 0:
+            if var_positional_name is not None:
+                var_axis = in_axes.pop(var_positional_name, default)
+                if isinstance(var_axis, tuple):
+                    new_args_in_axes.extend(var_axis)
+                else:
+                    new_args_in_axes.extend([var_axis] * n_extra)
+            else:
+                new_args_in_axes.extend([default] * n_extra)
+    new_kwargs_in_axes = {k: in_axes.pop(k, default) for k in kwargs}
+    if len(in_axes) != 0:
+        raise ValueError(
+            "The following `in_axes` did not correspond to any argument: "
+            f"{tuple(in_axes.keys())}"
+        )
+    # Note that this requires all named arguments to be passed; they cannot take
+    # default values. That is, we deliberately don't allow something like
+    # ```python
+    # @eqx.filter_vmap(in_axes=dict(foo=0))
+    # def fn(foo=default_value):
+    #     ...
+    #
+    # fn()
+    # ```
+    # This is because it is ambiguous whether the default value is vectorised or
+    # not.
+    return tuple(new_args_in_axes), new_kwargs_in_axes
 
 
 class _VmapWrapper(Module):
@@ -126,15 +151,6 @@ class _VmapWrapper(Module):
         return self._fun
 
     def __call__(self, /, *args, **kwargs):
-        if len(kwargs) != 0:
-            raise RuntimeError(
-                "keyword arguments cannot be used with functions wrapped with "
-                "`filter_vmap`"
-            )
-        del kwargs
-
-        in_axes = _named_in_axes(self._fun, self._in_axes, args)
-
         # JAX only actually supports passing array-typed values as inputs.
         # Interestingly it's usually still fine to pass non-array-typed values as
         # broadcast inputs. *Unless* you mess up with an inconsistent axis size, in
@@ -145,13 +161,37 @@ class _VmapWrapper(Module):
         # jax.vmap(lambda x, y, z: 0,
         #          in_axes=(0, 0, None))(jnp.arange(3), jnp.arange(5), object())
         # ```
-        in_axes = _resolve_axes(args, in_axes)
+        if isinstance(self._in_axes, dict):
+            args_in_axes, kwargs_in_axes = _named_in_axes(
+                self._fun, self._in_axes, args, kwargs
+            )
+            in_axes = (
+                _resolve_axes(args, args_in_axes),
+                _resolve_axes(kwargs, kwargs_in_axes),
+            )
+        elif (
+            self._in_axes is None
+            or isinstance(self._in_axes, int)
+            or callable(self._in_axes)
+        ):
+            in_axes = _resolve_axes((args, kwargs), self._in_axes)
+        else:
+            if len(kwargs) != 0:
+                raise ValueError(
+                    "Cannot pass keyword arguments to a `filter_vmap`'d function "
+                    "when `in_axes` is a positional PyTree. Pass `in_axes` as a "
+                    "dictionary mapping argument names to axis specs (e.g. "
+                    "`in_axes=dict(key=0)`), or as a single axis spec applied to all "
+                    "arguments (e.g. `in_axes=eqx.if_array(0)` or `in_axes=None`)."
+                )
+            in_axes = (_resolve_axes(args, self._in_axes), {})
+
         unmapped_axis = jtu.tree_map(_is_none, in_axes, is_leaf=_is_none)
-        static_args, dynamic_args = partition(args, unmapped_axis)
+        static_args, dynamic_args = partition((args, kwargs), unmapped_axis)
 
         def _fun_wrapper(_dynamic_args):
-            _args = combine(_dynamic_args, static_args)
-            _out = self._fun(*_args)
+            _args, _kwargs = combine(_dynamic_args, static_args)
+            _out = self._fun(*_args, **_kwargs)
             _out_axes = _resolve_axes(_out, self._out_axes)
             _none_axes = jtu.tree_map(_is_none, _out_axes, is_leaf=_is_none)
             _nonvmapd, _vmapd = partition(_out, _none_axes, is_leaf=_is_none)
@@ -231,19 +271,21 @@ def filter_vmap(
     over), and callables `Leaf -> Union[None, int]` are mapped and evaluated on every
     leaf of their subtree. `None` should be used for non-JAX-array arguments.
 
-    - `fun`: is a pure function to vectorise. Should be of the form `fun(*args)`; that
-        is to say it cannot accept keyword arguments.
+    - `fun`: is a pure function to vectorise.
     - `in_axes`: indicates which axes of the input arrays should be vectorised over.
         It should be a PyTree of `None`, `int`, or callables `Leaf -> Union[None, int]`.
         Its tree structure should either be:
-        1. a prefix of the input tuple of `args`.
-        2. a dictionary, in which case the named arguments use the specified indices
-            to vectorise over, and all other arguments will have the default
-            `eqx.if_array(0)`.
+        1. a single `None`, `int`, or callable, applied to all positional and keyword
+            arguments.
+        2. a prefix of the input tuple of `args` (when calling without keyword
+            arguments).
+        3. a dictionary, in which case the named arguments (positional or keyword) use
+            the specified indices to vectorise over, and all other arguments will have
+            the default `eqx.if_array(0)`.
     - `out_axes`: indicates which axis of the output arrays the mapped axis
         should appear at. It should be a PyTree of `None`, `int`, or callables
         `Leaf -> Union[None, int]`, and its tree structure should be a prefix of the
-        output `fun(*args)`.
+        output `fun(*args, **kwargs)`.
     - `axis_name`: is an optional hashable Python object used to identify the mapped
         axis so that parallel collectives (e.g. `jax.lax.psum`) can be applied.
     - `axis_size`: is an optional `int` describing the size of the axis mapped. This
@@ -461,7 +503,10 @@ class _PmapWrapper(Module):
         maybe_dummy = _common_preprocess(self._axis_size, kwargs)
         del kwargs
 
-        in_axes = _named_in_axes(self._fun, self._in_axes, args)
+        if isinstance(self._in_axes, dict):
+            in_axes, _ = _named_in_axes(self._fun, self._in_axes, args, {})
+        else:
+            in_axes = self._in_axes
         in_axes = _resolve_axes(args, in_axes)
         in_axes = (None, in_axes, 0, None)
 
