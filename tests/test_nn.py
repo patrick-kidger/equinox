@@ -1321,6 +1321,23 @@ def test_weight_norm(getkey):
     assert jnp.any(grads.g)
 
 
+@pytest.mark.parametrize("jit", [False, True])
+def test_weight_norm_float16(getkey, jit):
+    # Both row norms fit in float16, but their squared entries do not.
+    linear = eqx.nn.Linear(2, 2, use_bias=False, dtype=jnp.float16, key=getkey())
+    weight = jnp.array([[256, -256], [1e-5, 1e-5]], dtype=jnp.float16)
+    linear = eqx.tree_at(lambda l: l.weight, linear, weight)
+    model = eqx.nn.WeightNorm(linear)
+    x = jnp.array([1, 0], dtype=jnp.float16)
+    out = eqx.filter_jit(model)(x) if jit else model(x)
+
+    assert model.g.dtype == out.dtype == weight.dtype
+    assert jnp.allclose(out, linear(x), rtol=0.005, atol=0)
+    grads = eqx.filter_grad(lambda m: jnp.sum(m(x)))(model)
+    assert jnp.all(jnp.isfinite(grads.layer.weight))
+    assert jnp.all(jnp.isfinite(grads.g))
+
+
 # https://github.com/patrick-kidger/equinox/issues/965
 def test_weight_norm_equality(getkey):
     linear = eqx.nn.Linear(4, 4, key=getkey())
