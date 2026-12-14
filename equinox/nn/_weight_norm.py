@@ -101,7 +101,12 @@ class WeightNorm(Module, Generic[_Layer]):
         self.axis = axis
 
         self._norm = _make_norm(axis)
-        self.g = self._norm(getattr(layer, weight_name))
+        v = getattr(layer, weight_name)
+        # The norm can fit in half precision even when the sum of squares cannot.
+        if v.dtype in (jnp.float16, jnp.bfloat16):
+            self.g = self._norm(v.astype(jnp.float32)).astype(v.dtype)
+        else:
+            self.g = self._norm(v)
 
     @named_scope("eqx.nn.WeightNorm")
     def __call__(self, x: Array, *, key: PRNGKeyArray | None = None) -> Array:
@@ -117,6 +122,13 @@ class WeightNorm(Module, Generic[_Layer]):
         """
 
         v = getattr(self.layer, self.weight_name)
-        weight = v * self.g / self._norm(v)
+        g = self.g
+        dtype = v.dtype
+        # Promote the product as well as the norm before rescaling.
+        if dtype in (jnp.float16, jnp.bfloat16):
+            v, g = v.astype(jnp.float32), g.astype(jnp.float32)
+        weight = v * g / self._norm(v)
+        if v.dtype != dtype:
+            weight = weight.astype(dtype)
         layer = tree_at(lambda l: getattr(l, self.weight_name), self.layer, weight)
         return layer(x)
