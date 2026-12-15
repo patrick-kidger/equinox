@@ -333,6 +333,29 @@ def test_scan_over_mlp_depth_one(getkey):
     assert output_layer_grad.weight is not None
 
 
+@pytest.mark.parametrize("scan", (False, True), ids=["no_scan", "scan"])
+def test_mlp_depth_zero_final_activation(getkey, scan):
+    mlp = eqx.nn.MLP(
+        2, 3, 8, depth=0, final_activation=jax.nn.sigmoid, scan=scan, key=getkey()
+    )
+    x = jrandom.normal(getkey(), (2,))
+    [linear] = mlp.layers
+    assert jnp.allclose(mlp(x), jax.nn.sigmoid(linear(x)))
+
+    mlp = eqx.nn.MLP(
+        "scalar",
+        "scalar",
+        8,
+        depth=0,
+        final_activation=jax.nn.softplus,
+        scan=scan,
+        key=getkey(),
+    )
+    x = jrandom.normal(getkey(), ())
+    [linear] = mlp.layers
+    assert jnp.allclose(mlp(x), jax.nn.softplus(linear(x)))
+
+
 def test_mlp_learnt_activation():
     mlp = eqx.nn.MLP(
         2,

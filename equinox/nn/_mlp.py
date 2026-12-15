@@ -162,14 +162,13 @@ class MLP(Module):
         """
         del key
 
-        if self.depth == 0:
-            [layer] = self.layers
-            return layer(x)
-
         def get_layer_activation(i: int | Array) -> Callable:
             return jtu.tree_map(lambda x: x[i] if is_array(x) else x, self.activation)
 
-        if self.scan:
+        if self.depth == 0:
+            [layer] = self.layers
+            x = layer(x)
+        elif self.scan:
             # Input layer + activation
             input_layer, hidden_layers, output_layer = self.layers
             x = input_layer(x)
