@@ -41,9 +41,31 @@ except ImportError:
     pass
 
 
+try:  # JAX >= 0.8.2
+    from jax.experimental.hijax import HiType as _HiType
+
+    def _is_hijax(element: Any) -> bool:
+        # A hijax value is a leaf that is not a `jax.Array`, so it is recognised by its
+        # JAX type. This is also true of its tracers. Python scalars and strings are
+        # skipped as they are common, and `jax.typeof` fails on large ints.
+        if isinstance(element, (int, float, complex, str, bytes)):
+            return False
+        try:
+            return isinstance(jax.typeof(element), _HiType)
+        except Exception:  # `jax.typeof` raises on anything that is not a JAX type.
+            return False
+
+except ImportError:
+
+    def _is_hijax(element: Any) -> bool:
+        return False
+
+
 def is_array(element: Any) -> bool:
-    """Returns `True` if `element` is a JAX array or NumPy array."""
-    return isinstance(element, _ARRAY_TYPES)
+    """Returns `True` if `element` is a JAX array, a NumPy array, or a value whose JAX
+    type is a hijax `HiType`.
+    """
+    return isinstance(element, _ARRAY_TYPES) or _is_hijax(element)
 
 
 # Chosen to match
@@ -60,14 +82,14 @@ def is_array_like(element: Any) -> bool:
 
 def is_inexact_array(element: Any) -> bool:
     """Returns `True` if `element` is an inexact (i.e. floating or complex) JAX/NumPy
-    array.
+    array, or a value whose JAX type is a hijax `HiType`.
     """
     if isinstance(element, _NDARRAY_TYPES):
         return bool(np.issubdtype(element.dtype, np.inexact))
     elif isinstance(element, jax.Array):
         return jnp.issubdtype(element.dtype, jnp.inexact)
     else:
-        return False
+        return _is_hijax(element)
 
 
 def is_inexact_array_like(element: Any) -> bool:
