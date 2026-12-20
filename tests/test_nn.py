@@ -1503,6 +1503,23 @@ def test_adaptive_maxpool3d():
     assert jnp.all(output == x)
 
 
+def test_adaptive_pool_non_idempotent_operation():
+    # Divisible input size: dims % target_size == 0
+    x = jnp.array([[0.0, 2.0, 10.0, 14.0]])
+    adaptive_var = eqx.nn.AdaptivePool(2, num_spatial_dims=1, operation=jnp.var)
+    assert jnp.allclose(adaptive_var(x), jnp.array([[1.0, 4.0]]))
+
+    # Operation expecting a 1D window (fails if vmap is applied twice)
+    adaptive_first = eqx.nn.AdaptivePool(
+        2, num_spatial_dims=1, operation=lambda a: a[0]
+    )
+    assert jnp.all(adaptive_first(x) == jnp.array([[0.0, 10.0]]))
+
+    # Non-divisible input size: dims % target_size != 0
+    x_odd = jnp.array([[0.0, 2.0, 4.0, 10.0, 14.0]])
+    assert jnp.allclose(adaptive_var(x_odd), jnp.array([[8.0 / 3.0, 4.0]]))
+
+
 def test_poolpadding():
     x = jnp.arange(64.0).reshape(1, 4, 4, 4)
     max_pool = eqx.nn.MaxPool3d(2, 1, ((0, 1), (0, 1), (0, 1)))
