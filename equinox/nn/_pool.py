@@ -467,9 +467,7 @@ def _adaptive_pool1d(
         )
         outputs = jnp.concatenate([head_op, tail_op])
     else:
-        outputs = jax.vmap(operation)(
-            jax.vmap(operation)(x.reshape(-1, dims // target_size))
-        )
+        outputs = jax.vmap(operation)(x.reshape(-1, dims // target_size))
     return outputs
 
 
