@@ -1031,6 +1031,21 @@ def test_embedding(getkey):
     assert jnp.allclose(emb(x), jnp.linspace(9.1, 10.0, 10))
 
 
+@pytest.mark.parametrize("dtype", [jnp.float16, jnp.bfloat16, jnp.float32, jnp.float64])
+def test_rms_norm_compute_eps(dtype):
+    if dtype == jnp.float64 and not jax.config.x64_enabled:
+        pytest.skip("Requires float64 support")
+    x = jnp.array([0, 1e-4, -1e-4], dtype=dtype)
+    compute_dtype = jnp.float64 if dtype == jnp.float64 else jnp.float32
+    eps = float(jnp.finfo(compute_dtype).eps)
+    layer = eqx.nn.RMSNorm(3, eps=None, use_bias=False)
+    expected = eqx.nn.RMSNorm(3, eps=eps, use_bias=False)(x)
+    result = eqx.filter_jit(layer)(x)
+    assert result.dtype == x.dtype
+    assert jnp.allclose(result, expected)
+    assert not jnp.allclose(result, eqx.nn.RMSNorm(3)(x))
+
+
 def test_layer_norm(getkey):
     ln = eqx.nn.LayerNorm(128)
     x = jrandom.uniform(getkey(), (128,))
