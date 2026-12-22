@@ -312,7 +312,7 @@ class RMSNorm(Module):
     """
 
     shape: tuple[int, ...] = field(static=True)
-    eps: float = field(static=True)
+    eps: float | None = field(static=True)
     use_weight: bool = field(static=True)
     use_bias: bool = field(static=True)
     weight: Float[Array, "*shape"] | None
@@ -321,7 +321,7 @@ class RMSNorm(Module):
     def __init__(
         self,
         shape: int | Sequence[int],
-        eps: float = 1e-5,
+        eps: float | None = 1e-5,
         use_weight: bool = True,
         use_bias: bool = True,
         dtype=None,
@@ -329,7 +329,9 @@ class RMSNorm(Module):
         """**Arguments:**
 
         - `shape`: Shape of the input.
-        - `eps`: Value added to denominator for numerical stability.
+        - `eps`: Value added to denominator for numerical stability. Pass `None` to
+            use the machine epsilon of the computation dtype (at least float32),
+            as in PyTorch's `torch.nn.RMSNorm`. The default remains `1e-5`.
         - `use_weight`: Whether the module has learnable affine weights.
         - `use_bias`: Whether the module has learnable affine shift.
         - `dtype`: The dtype to use for the weight and the bias in this layer if
@@ -394,7 +396,8 @@ class RMSNorm(Module):
             dtype = jnp.result_type(x.dtype, jnp.float32)
 
         x = x.astype(dtype)
-        inv_rms = jax.lax.rsqrt(jnp.mean(x**2) + self.eps)
+        eps = jnp.finfo(dtype).eps if self.eps is None else self.eps
+        inv_rms = jax.lax.rsqrt(jnp.mean(x**2) + eps)
         out = inv_rms * x
 
         if self.use_weight:
