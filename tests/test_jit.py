@@ -1,4 +1,5 @@
 import warnings
+from dataclasses import dataclass, field
 
 import equinox as eqx
 import jax
@@ -9,6 +10,27 @@ import pytest
 from jax.errors import JaxRuntimeError
 
 from .helpers import tree_allclose
+
+
+def test_filter_jit_reconstructs_complete_output():
+    @jtu.register_dataclass
+    @dataclass(frozen=True)
+    class Prediction:
+        scores: jax.Array
+        labels: tuple[str, ...] = field(metadata={"static": True})
+
+        def __post_init__(self):
+            assert self.scores.shape[-1] == len(self.labels)
+
+    @eqx.filter_jit
+    def predict(x):
+        return Prediction(x + 1, ("cat", "dog"))
+
+    x = jnp.arange(2)
+    for call in (predict, predict.lower(x).compile()):
+        out = call(x)
+        assert out.labels == ("cat", "dog")
+        assert jnp.array_equal(out.scores, x + 1)
 
 
 # We can't just use `lambda x: x` or any function just rearrange without modification
