@@ -1225,6 +1225,50 @@ def test_batch_norm(getkey, mode):
     f(jrandom.normal(getkey(), (1, 5)))
 
 
+@pytest.mark.parametrize("mode", ("ema", "batch"))
+@pytest.mark.parametrize(
+    "dtype, state_dtype, offset",
+    (
+        (jnp.float16, jnp.float16, 2048),
+        (jnp.float16, jnp.float32, 2048),
+        (jnp.bfloat16, jnp.bfloat16, 256),
+    ),
+)
+def test_batch_norm_low_precision(mode, dtype, state_dtype, offset):
+    # The first channel's variance fits in float16 but 320**2 doesn't.
+    # The second channel's mean lies halfway between representable values.
+    x = jnp.array(
+        [[-320, offset], [-32, offset + 2], [32, offset], [320, offset + 2]],
+        dtype=dtype,
+    )
+    bn, state = eqx.nn.make_with_state(eqx.nn.BatchNorm)(
+        2, "batch", mode=mode, dtype=state_dtype
+    )
+    vbn = jax.vmap(bn, axis_name="batch", in_axes=(0, None), out_axes=(0, None))
+
+    def reference(y):
+        y = y.astype(jnp.float32)
+        y = (y - y.mean(axis=0, keepdims=True)) / jnp.sqrt(
+            y.var(axis=0, keepdims=True) + bn.eps
+        )
+        return y.astype(state_dtype)
+
+    out, backward, state = jax.vjp(lambda y: vbn(y, state), x, has_aux=True)
+    expected, reference_backward = jax.vjp(reference, x)
+    assert out.dtype == state_dtype
+    assert jnp.allclose(out, expected)
+    cotangent = jnp.array([[1, -1], [3, 2], [-2, -3], [1, 0]], dtype=state_dtype)
+    (grad,) = backward(cotangent)
+    (expected_grad,) = reference_backward(cotangent)
+    assert jnp.allclose(grad, expected_grad, rtol=0.01, atol=1e-7)
+
+    index = bn.ema_state_index if mode == "ema" else bn.batch_state_index
+    assert index is not None
+    mean, var = state.get(index)
+    assert mean.dtype == var.dtype == state_dtype
+    assert jnp.all(jnp.isfinite(var))
+
+
 # https://github.com/patrick-kidger/equinox/issues/1010
 def test_batch_norm_zero_training_steps(getkey):
     bn, state = eqx.nn.make_with_state(eqx.nn.BatchNorm)(
