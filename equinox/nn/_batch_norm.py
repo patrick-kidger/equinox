@@ -221,28 +221,48 @@ class BatchNorm(StatefulLayer):
                 out = out * w + b
             return out
 
+        index = self.ema_state_index if self.mode == "ema" else self.batch_state_index
+        assert index is not None
+        hidden_mean, hidden_var = state.get(index)
+        state_dtype = hidden_mean.dtype
+        weight, bias = self.weight, self.bias
+        out_dtype = None
+        if not inference:
+            # Centred squares may overflow float16 even when the variance fits.
+            # Cast once so that the gradients from _stats and _norm also add in
+            # the higher precision.
+            with jax.numpy_dtype_promotion("standard"):
+                out_dtype = jnp.result_type(x, float)
+                if self.channelwise_affine:
+                    out_dtype = jnp.result_type(out_dtype, weight, bias)
+                dtype = jnp.result_type(out_dtype, state_dtype, jnp.float32)
+            x = x.astype(dtype)
+            hidden_mean = hidden_mean.astype(dtype)
+            hidden_var = hidden_var.astype(dtype)
+            if weight is not None and bias is not None:
+                weight, bias = weight.astype(dtype), bias.astype(dtype)
+
+        def _set_stats(state, mean, var):
+            return state.set(index, (mean.astype(state_dtype), var.astype(state_dtype)))
+
         if self.mode == "ema":
             assert self.ema_first_time_index is not None
-            assert self.ema_state_index is not None
             if inference:
-                mean, var = state.get(self.ema_state_index)
+                mean, var = hidden_mean, hidden_var
             else:
                 first_time = state.get(self.ema_first_time_index)
                 state = state.set(self.ema_first_time_index, jnp.array(False))
                 batch_mean, batch_var = jax.vmap(_stats)(x)
-                running_mean, running_var = state.get(self.ema_state_index)
                 momentum = self.momentum
-                mean = (1 - momentum) * batch_mean + momentum * running_mean
-                var = (1 - momentum) * batch_var + momentum * running_var
+                mean = (1 - momentum) * batch_mean + momentum * hidden_mean
+                var = (1 - momentum) * batch_var + momentum * hidden_var
                 # since jnp.array(0) == False
                 mean = lax.select(first_time, batch_mean, mean)
                 var = lax.select(first_time, batch_var, var)
-                state = state.set(self.ema_state_index, (mean, var))
+                state = _set_stats(state, mean, var)
         else:
-            assert self.batch_state_index is not None
             assert self.batch_counter is not None
             counter = state.get(self.batch_counter)
-            hidden_mean, hidden_var = state.get(self.batch_state_index)
             if inference:
                 # Zero-debias approach: mean = hidden_mean / (1 - momentum^counter)
                 # For simplicity we do the minimal version here (no warmup).
@@ -257,9 +277,9 @@ class BatchNorm(StatefulLayer):
                 )
                 new_hidden_var = hidden_var * self.momentum + var * (1 - self.momentum)
                 state = state.set(self.batch_counter, new_counter)
-                state = state.set(
-                    self.batch_state_index, (new_hidden_mean, new_hidden_var)
-                )
+                state = _set_stats(state, new_hidden_mean, new_hidden_var)
 
-        out = jax.vmap(_norm)(x, mean, var, self.weight, self.bias)
+        out = jax.vmap(_norm)(x, mean, var, weight, bias)
+        if out_dtype is not None:
+            out = out.astype(out_dtype)
         return out, state
